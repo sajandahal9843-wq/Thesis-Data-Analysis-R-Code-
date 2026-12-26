@@ -1,6 +1,6 @@
 run_analysis <- function(
-  data_path = "C:/Users/user/OneDrive/Desktop/Thesis",
-  log_path  = "analysis_final_log.txt",
+  data_path = "C:/Users/user/OneDrive/Desktop/Thesis/data.csv",
+  log_path  = "C:/Users/user/OneDrive/Desktop/Thesis/analysis_final_log.txt",
   n_perm    = 9999,
   seed      = 123
 ) {
@@ -16,6 +16,10 @@ run_analysis <- function(
   })
 
   # 2. DATA IMPORT, VALIDATION & CLEANING
+  if (dir.exists(data_path)) {
+    stop("data_path points to a folder, not a CSV file: ", data_path)
+  }
+
   df <- read.csv(data_path, stringsAsFactors = FALSE)
   colnames(df) <- make.names(colnames(df))
 
@@ -23,7 +27,7 @@ run_analysis <- function(
 
   df <- df %>%
     mutate(
-      Land_Type = factor(trimws(Land.Type), levels = land_levels),
+      Land_Type = factor(trimws(as.character(Land.Type)), levels = land_levels),
       pH        = as.numeric(pH),
       Clay      = as.numeric(Clay....),
       OM        = as.numeric(OM....),
@@ -36,8 +40,14 @@ run_analysis <- function(
       Mr_r      = as.numeric(Mr.r)
     )
 
+  required_cols <- c("Land_Type", "pH", "Clay", "OM", "N", "P2O5", "K", "S", "k", "Mr_g", "Mr_r")
   stopifnot(nrow(df) == 30)
-  stopifnot(!anyNA(df[, c("Land_Type", "pH", "Clay", "OM", "N", "P2O5", "K", "S", "k", "Mr_g", "Mr_r")]))
+  stopifnot(!anyNA(df[, required_cols]))
+
+  log_dir <- dirname(log_path)
+  if (!dir.exists(log_dir)) {
+    dir.create(log_dir, recursive = TRUE)
+  }
 
   # Start console log capture (guaranteed cleanup on exit or error)
   sink(log_path, split = TRUE)
@@ -47,8 +57,9 @@ run_analysis <- function(
 
   cat("=================================================================\n")
   cat(" FINAL THESIS STATISTICAL LOG\n")
+  cat(" Data file: ", data_path, "\n")
   cat(" Timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), "\n")
-  cat(" Rows (N): ", nrow(df), " | Group counts:\n")
+  cat(" Rows (N):  ", nrow(df), " | Group counts:\n")
   print(table(df$Land_Type))
   cat("=================================================================\n\n")
 
@@ -105,7 +116,11 @@ run_analysis <- function(
       fmt_str <- paste0("%.", digits, "f \u00b1 %.", digits, "f (%s)")
       stats <- data %>%
         group_by(Land_Type) %>%
-        summarise(Mean = mean(.data[[v]], na.rm = TRUE), SD = sd(.data[[v]], na.rm = TRUE), .groups = "drop") %>%
+        summarise(
+          Mean = mean(.data[[v]], na.rm = TRUE),
+          SD   = sd(.data[[v]], na.rm = TRUE),
+          .groups = "drop"
+        ) %>%
         left_join(groups, by = "Land_Type") %>%
         mutate(Formatted = sprintf(fmt_str, Mean, SD, Letter))
 
@@ -123,7 +138,7 @@ run_analysis <- function(
   cor_results <- Hmisc::rcorr(as.matrix(df[, c("k", "S", soil_vars)]), type = "pearson")
 
   pearson_summary <- tibble(
-    Variable = c("OM", "N", "K", "pH", "P2O5", "Clay"),
+    Variable = soil_vars,
     r_k = cor_results$r["k", soil_vars],
     p_k = cor_results$P["k", soil_vars],
     r_S = cor_results$r["S", soil_vars],
@@ -134,19 +149,24 @@ run_analysis <- function(
 
   # 7. STEPWISE OLS REGRESSION + VIF + RESIDUAL NORMALITY
   fit_and_report_ols <- function(data, response, label) {
-    full_mod <- lm(reformulate(c("OM", "N", "P2O5", "K", "pH", "Clay"), response = response), data = data)
+    full_mod <- lm(reformulate(soil_vars, response = response), data = data)
     step_mod <- MASS::stepAIC(full_mod, direction = "both", trace = FALSE)
     s <- summary(step_mod)
+    retained <- attr(terms(step_mod), "term.labels")
 
     cat(sprintf("\n=== %s ===\n", label))
-    cat("Retained predictors: ", paste(attr(terms(step_mod), "term.labels"), collapse = ", "), "\n")
+    cat("Retained predictors: ", paste(retained, collapse = ", "), "\n")
     cat(sprintf("R2 = %.4f | Adj R2 = %.4f | F(%d, %d) = %.2f | p = %.6e\n",
                 s$r.squared, s$adj.r.squared,
                 s$fstatistic[2], s$fstatistic[3], s$fstatistic[1],
                 pf(s$fstatistic[1], s$fstatistic[2], s$fstatistic[3], lower.tail = FALSE)))
     print(round(s$coefficients, 6))
-    cat("VIF:\n")
-    print(car::vif(step_mod))
+
+    if (length(retained) >= 2) {
+      cat("VIF:\n")
+      print(car::vif(step_mod))
+    }
+
     cat("Shapiro-Wilk residuals:\n")
     print(shapiro.test(residuals(step_mod)))
     invisible(step_mod)
@@ -157,7 +177,7 @@ run_analysis <- function(
 
   # 8. RDA (OVERALL, AXIS, SEQUENTIAL, AND MARGINAL TESTS)
   Y_std <- vegan::decostand(df[, c("k", "S")], method = "standardize")
-  X <- df[, c("OM", "N", "K", "pH", "P2O5", "Clay")]
+  X <- df[, soil_vars]
   rda_model <- vegan::rda(Y_std ~ OM + N + K + pH + P2O5 + Clay, data = X)
 
   cat(sprintf("\nRDA constrained variance: %.2f%%\n",
@@ -169,25 +189,25 @@ run_analysis <- function(
   print(anova(rda_model, permutations = n_perm))
 
   cat("\n--- RDA Axis Tests ---\n")
-  print(anova.cca(rda_model, by = "axis", permutations = n_perm))
+  print(anova(rda_model, by = "axis", permutations = n_perm))
 
   cat("\n--- RDA Sequential Tests (by = 'term') ---\n")
-  print(anova.cca(rda_model, by = "term", permutations = n_perm))
+  print(anova(rda_model, by = "term", permutations = n_perm))
 
   cat("\n--- RDA Marginal Tests (by = 'margin') ---\n")
-  print(anova.cca(rda_model, by = "margin", permutations = n_perm))
+  print(anova(rda_model, by = "margin", permutations = n_perm))
 
   cat("\n--- SESSION INFO ---\n")
   print(sessionInfo())
 
   invisible(list(
-    summary_stats = summary_stats,
-    overall_norm = overall_norm,
-    group_norm = group_norm,
+    summary_stats   = summary_stats,
+    overall_norm    = overall_norm,
+    group_norm      = group_norm,
     pearson_summary = pearson_summary,
-    step_k = step_k,
-    step_S = step_S,
-    rda_model = rda_model
+    step_k          = step_k,
+    step_S          = step_S,
+    rda_model       = rda_model
   ))
 }
 
