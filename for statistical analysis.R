@@ -1,3 +1,7 @@
+# ==============================================================================
+# FINAL REPRODUCIBLE THESIS STATISTICAL ANALYSIS SCRIPT (R)
+# ==============================================================================
+
 run_analysis <- function(
   data_path = "C:/Users/user/OneDrive/Desktop/Thesis/data.csv",
   log_path  = "C:/Users/user/OneDrive/Desktop/Thesis/analysis_final_log.txt",
@@ -5,6 +9,12 @@ run_analysis <- function(
   seed      = 123
 ) {
   # 1. LOAD REQUIRED PACKAGES
+  pkgs <- c("dplyr", "car", "agricolae", "MASS", "vegan", "Hmisc", "tibble")
+  missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing_pkgs) > 0) {
+    stop("Missing required R packages: ", paste(missing_pkgs, collapse = ", "))
+  }
+
   suppressPackageStartupMessages({
     library(dplyr)
     library(car)
@@ -19,56 +29,80 @@ run_analysis <- function(
   if (dir.exists(data_path)) {
     stop("data_path points to a folder, not a CSV file: ", data_path)
   }
+  if (!file.exists(data_path)) {
+    stop("CSV file does not exist (check OneDrive sync/path): ", data_path)
+  }
 
-  df <- read.csv(data_path, stringsAsFactors = FALSE)
+  df <- utils::read.csv(data_path, stringsAsFactors = FALSE, check.names = TRUE)
   colnames(df) <- make.names(colnames(df))
 
   land_levels <- c("Forest", "Peri-Urban", "Grassland")
 
+  required_raw <- c(
+    "Land.Type", "pH", "Clay....", "OM....", "N....",
+    "P2O5.kg.ha.", "K..kg.ha.", "S", "k..day.1.", "Mr.g", "Mr.r"
+  )
+  missing_raw <- setdiff(required_raw, colnames(df))
+  if (length(missing_raw) > 0) {
+    stop("Missing expected CSV columns: ", paste(missing_raw, collapse = ", "))
+  }
+
   df <- df %>%
     mutate(
       Land_Type = factor(trimws(as.character(Land.Type)), levels = land_levels),
-      pH        = as.numeric(pH),
-      Clay      = as.numeric(Clay....),
-      OM        = as.numeric(OM....),
-      N         = as.numeric(N....),
-      P2O5      = as.numeric(P2O5.kg.ha.),
-      K         = as.numeric(K..kg.ha.),
-      S         = as.numeric(S),
-      k         = as.numeric(k..day.1.),
-      Mr_g      = as.numeric(Mr.g),
-      Mr_r      = as.numeric(Mr.r)
+      pH        = suppressWarnings(as.numeric(pH)),
+      Clay      = suppressWarnings(as.numeric(Clay....)),
+      OM        = suppressWarnings(as.numeric(OM....)),
+      N         = suppressWarnings(as.numeric(N....)),
+      P2O5      = suppressWarnings(as.numeric(P2O5.kg.ha.)),
+      K         = suppressWarnings(as.numeric(K..kg.ha.)),
+      S         = suppressWarnings(as.numeric(S)),
+      k         = suppressWarnings(as.numeric(k..day.1.)),
+      Mr_g      = suppressWarnings(as.numeric(Mr.g)),
+      Mr_r      = suppressWarnings(as.numeric(Mr.r))
     )
 
   required_cols <- c("Land_Type", "pH", "Clay", "OM", "N", "P2O5", "K", "S", "k", "Mr_g", "Mr_r")
-  stopifnot(nrow(df) == 30)
-  stopifnot(!anyNA(df[, required_cols]))
+  if (nrow(df) != 30) {
+    stop("Expected 30 rows, got ", nrow(df))
+  }
+  if (anyNA(df[, required_cols])) {
+    bad_cols <- required_cols[vapply(df[, required_cols], function(x) anyNA(x), logical(1))]
+    stop("NA/non-numeric values found in columns: ", paste(bad_cols, collapse = ", "))
+  }
 
   log_dir <- dirname(log_path)
   if (!dir.exists(log_dir)) {
-    dir.create(log_dir, recursive = TRUE)
+    dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
   }
 
   # Start console log capture (guaranteed cleanup on exit or error)
+  sink_started <- FALSE
   sink(log_path, split = TRUE)
+  sink_started <- TRUE
   on.exit({
-    while (sink.number() > 0) sink()
+    if (sink_started) {
+      while (sink.number() > 0) sink()
+    }
   }, add = TRUE)
 
   cat("=================================================================\n")
   cat(" FINAL THESIS STATISTICAL LOG\n")
   cat(" Data file: ", data_path, "\n")
+  cat(" Log file:  ", log_path, "\n")
   cat(" Timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), "\n")
   cat(" Rows (N):  ", nrow(df), " | Group counts:\n")
   print(table(df$Land_Type))
   cat("=================================================================\n\n")
 
   # 3. SUMMARY STATISTICS BY LAND USE
+  all_vars <- c("pH", "Clay", "OM", "N", "P2O5", "K", "Mr_g", "Mr_r", "S", "k")
+
   summary_stats <- df %>%
     group_by(Land_Type) %>%
     summarise(
       across(
-        c(pH, Clay, OM, N, P2O5, K, Mr_g, Mr_r, S, k),
+        all_of(all_vars),
         list(mean = ~mean(.x, na.rm = TRUE), sd = ~sd(.x, na.rm = TRUE)),
         .names = "{.col}_{.fn}"
       ),
@@ -78,10 +112,8 @@ run_analysis <- function(
   print(summary_stats, width = Inf)
 
   # 4. SHAPIRO-WILK NORMALITY TESTS
-  all_vars <- c("pH", "Clay", "OM", "N", "P2O5", "K", "Mr_g", "Mr_r", "S", "k")
-
   overall_norm <- bind_rows(lapply(all_vars, function(v) {
-    sw <- shapiro.test(df[[v]])
+    sw <- stats::shapiro.test(df[[v]])
     tibble(Variable = v, W = round(unname(sw$statistic), 4), p_value = round(sw$p.value, 4))
   }))
   cat("\n--- OVERALL DATASET NORMALITY (N = 30) ---\n")
@@ -90,7 +122,7 @@ run_analysis <- function(
   group_norm <- bind_rows(lapply(all_vars, function(v) {
     p_vals <- df %>%
       group_by(Land_Type) %>%
-      summarise(p = shapiro.test(.data[[v]])$p.value, .groups = "drop") %>%
+      summarise(p = stats::shapiro.test(.data[[v]])$p.value, .groups = "drop") %>%
       pull(p)
     tibble(Variable = v, Range_Fmt = sprintf("%.4f - %.4f", min(p_vals), max(p_vals)))
   }))
@@ -100,7 +132,7 @@ run_analysis <- function(
   # 5. ONE-WAY ANOVA & TUKEY HSD
   run_anova_table <- function(data, vars, digits = 3, p_digits = 4) {
     for (v in vars) {
-      fit <- aov(reformulate("Land_Type", response = v), data = data)
+      fit <- stats::aov(stats::reformulate("Land_Type", response = v), data = data)
       tukey_res <- agricolae::HSD.test(fit, "Land_Type", group = TRUE)
 
       groups <- tukey_res$groups %>%
@@ -114,7 +146,7 @@ run_analysis <- function(
       p_val <- aov_tab$`Pr(>F)`[1]
 
       fmt_str <- paste0("%.", digits, "f \u00b1 %.", digits, "f (%s)")
-      stats <- data %>%
+      stats_tbl <- data %>%
         group_by(Land_Type) %>%
         summarise(
           Mean = mean(.data[[v]], na.rm = TRUE),
@@ -126,7 +158,7 @@ run_analysis <- function(
 
       cat(sprintf("\n=== %s | F(%d, %d) = %.3f | p = %s ===\n",
                   v, df1, df2, f_val, formatC(p_val, format = "f", digits = p_digits)))
-      print(as.data.frame(dplyr::select(stats, Land_Type, Formatted)), row.names = FALSE)
+      print(as.data.frame(dplyr::select(stats_tbl, Land_Type, Formatted)), row.names = FALSE)
     }
   }
 
@@ -149,17 +181,17 @@ run_analysis <- function(
 
   # 7. STEPWISE OLS REGRESSION + VIF + RESIDUAL NORMALITY
   fit_and_report_ols <- function(data, response, label) {
-    full_mod <- lm(reformulate(soil_vars, response = response), data = data)
+    full_mod <- stats::lm(stats::reformulate(soil_vars, response = response), data = data)
     step_mod <- MASS::stepAIC(full_mod, direction = "both", trace = FALSE)
     s <- summary(step_mod)
-    retained <- attr(terms(step_mod), "term.labels")
+    retained <- attr(stats::terms(step_mod), "term.labels")
 
     cat(sprintf("\n=== %s ===\n", label))
     cat("Retained predictors: ", paste(retained, collapse = ", "), "\n")
     cat(sprintf("R2 = %.4f | Adj R2 = %.4f | F(%d, %d) = %.2f | p = %.6e\n",
                 s$r.squared, s$adj.r.squared,
                 s$fstatistic[2], s$fstatistic[3], s$fstatistic[1],
-                pf(s$fstatistic[1], s$fstatistic[2], s$fstatistic[3], lower.tail = FALSE)))
+                stats::pf(s$fstatistic[1], s$fstatistic[2], s$fstatistic[3], lower.tail = FALSE)))
     print(round(s$coefficients, 6))
 
     if (length(retained) >= 2) {
@@ -168,7 +200,7 @@ run_analysis <- function(
     }
 
     cat("Shapiro-Wilk residuals:\n")
-    print(shapiro.test(residuals(step_mod)))
+    print(stats::shapiro.test(stats::residuals(step_mod)))
     invisible(step_mod)
   }
 
@@ -186,16 +218,16 @@ run_analysis <- function(
   set.seed(seed)
 
   cat("\n--- Overall RDA ---\n")
-  print(anova(rda_model, permutations = n_perm))
+  print(stats::anova(rda_model, permutations = n_perm))
 
   cat("\n--- RDA Axis Tests ---\n")
-  print(anova(rda_model, by = "axis", permutations = n_perm))
+  print(stats::anova(rda_model, by = "axis", permutations = n_perm))
 
   cat("\n--- RDA Sequential Tests (by = 'term') ---\n")
-  print(anova(rda_model, by = "term", permutations = n_perm))
+  print(stats::anova(rda_model, by = "term", permutations = n_perm))
 
   cat("\n--- RDA Marginal Tests (by = 'margin') ---\n")
-  print(anova(rda_model, by = "margin", permutations = n_perm))
+  print(stats::anova(rda_model, by = "margin", permutations = n_perm))
 
   cat("\n--- SESSION INFO ---\n")
   print(sessionInfo())
@@ -212,5 +244,5 @@ run_analysis <- function(
 }
 
 if (sys.nframe() == 0L) {
-  run_analysis()
+  res <- run_analysis()
 }
