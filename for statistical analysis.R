@@ -1,5 +1,5 @@
 run_analysis <- function(
-  data_path = "data.csv",
+  data_path = "C:/Users/user/OneDrive/Desktop/Thesis",
   log_path  = "analysis_final_log.txt",
   n_perm    = 9999,
   seed      = 123
