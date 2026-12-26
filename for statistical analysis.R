@@ -1,7 +1,3 @@
-# ==============================================================================
-# FINAL REPRODUCIBLE THESIS STATISTICAL ANALYSIS SCRIPT (R)
-# ==============================================================================
-
 run_analysis <- function(
   data_path = "C:/Users/user/OneDrive/Desktop/Thesis/data.csv",
   log_path  = "C:/Users/user/OneDrive/Desktop/Thesis/analysis_final_log.txt",
