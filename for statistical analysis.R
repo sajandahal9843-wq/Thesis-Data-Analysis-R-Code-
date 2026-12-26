@@ -1,281 +1,196 @@
-library(dplyr)     
-library(car)       
-library(agricolae) 
-library(corrplot)  
-library(MASS)      
-library(vegan)     
-library(ggplot2)   
-library(ggpubr)    
-library(Hmisc)     
-library(tibble)    
+run_analysis <- function(
+  data_path = "data.csv",
+  log_path  = "analysis_final_log.txt",
+  n_perm    = 9999,
+  seed      = 123
+) {
+  # 1. LOAD REQUIRED PACKAGES
+  suppressPackageStartupMessages({
+    library(dplyr)
+    library(car)
+    library(agricolae)
+    library(MASS)
+    library(vegan)
+    library(Hmisc)
+    library(tibble)
+  })
 
-df <- read.csv("C:/Users/user/OneDrive/Desktop/thesis complete data.csv")  
-colnames(df) <- make.names(colnames(df))  
+  # 2. DATA IMPORT, VALIDATION & CLEANING
+  df <- read.csv(data_path, stringsAsFactors = FALSE)
+  colnames(df) <- make.names(colnames(df))
 
-df <- df %>%  
-  mutate( 
-    Land_Type = as.factor(Land.Type),  
-    pH        = as.numeric(pH),  
-    Clay      = as.numeric(Clay....),  
-    OM        = as.numeric(OM....),  
-    N         = as.numeric(N....),  
-    P2O5      = as.numeric(P2O5.kg.ha.),  
-    K         = as.numeric(K..kg.ha.),  
-    S         = as.numeric(S),  
-    k         = as.numeric(k..day.1.),
-    Mr_g      = as.numeric(Mr.g),
-    Mr_r      = as.numeric(Mr.r)
-  ) 
+  land_levels <- c("Forest", "Peri-Urban", "Grassland")
 
-# SUMMARY STATISTICS BY LAND USE
-summary_stats <- df %>%  
-  group_by(Land_Type) %>%  
-  summarise( 
-    pH_mean = mean(pH, na.rm=TRUE),   pH_sd = sd(pH, na.rm=TRUE),  
-    OM_mean = mean(OM, na.rm=TRUE),   OM_sd = sd(OM, na.rm=TRUE),  
-    N_mean  = mean(N, na.rm=TRUE),    N_sd  = sd(N, na.rm=TRUE),  
-    P_mean  = mean(P2O5, na.rm=TRUE), P_sd  = sd(P2O5, na.rm=TRUE),  
-    K_mean  = mean(K, na.rm=TRUE),    K_sd  = sd(K, na.rm=TRUE),  
-    S_mean  = mean(S, na.rm=TRUE),    S_sd  = sd(S, na.rm=TRUE),  
-    k_mean  = mean(k, na.rm=TRUE),    k_sd  = sd(k, na.rm=TRUE),
-    .groups = "drop"
-  )  
-cat("=== SUMMARY STATISTICS ===\n")  
-print(summary_stats) 
+  df <- df %>%
+    mutate(
+      Land_Type = factor(trimws(Land.Type), levels = land_levels),
+      pH        = as.numeric(pH),
+      Clay      = as.numeric(Clay....),
+      OM        = as.numeric(OM....),
+      N         = as.numeric(N....),
+      P2O5      = as.numeric(P2O5.kg.ha.),
+      K         = as.numeric(K..kg.ha.),
+      S         = as.numeric(S),
+      k         = as.numeric(k..day.1.),
+      Mr_g      = as.numeric(Mr.g),
+      Mr_r      = as.numeric(Mr.r)
+    )
 
-# SECTION 3.5: DIAGNOSTIC EVALUATION OF DATA NORMALITY (SHAPIRO-WILK TESTS)
-cat("\n=================================================================\n")
-cat(" SECTION 3.5: SHAPIRO-WILK NORMALITY TESTS \n")
-cat("=================================================================\n\n")
+  stopifnot(nrow(df) == 30)
+  stopifnot(!anyNA(df[, c("Land_Type", "pH", "Clay", "OM", "N", "P2O5", "K", "S", "k", "Mr_g", "Mr_r")]))
 
-all_vars <- c("pH", "Clay", "OM", "N", "P2O5", "K", "Mr_g", "Mr_r", "S", "k")
+  # Start console log capture (guaranteed cleanup on exit or error)
+  sink(log_path, split = TRUE)
+  on.exit({
+    while (sink.number() > 0) sink()
+  }, add = TRUE)
 
-# Overall Dataset Normality (N = 30)
-cat("--- 1. OVERALL DATASET NORMALITY (N = 30) ---\n")
-overall_norm <- data.frame(Variable = character(), W = numeric(), p_value = numeric(), stringsAsFactors = FALSE)
+  cat("=================================================================\n")
+  cat(" FINAL THESIS STATISTICAL LOG\n")
+  cat(" Timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), "\n")
+  cat(" Rows (N): ", nrow(df), " | Group counts:\n")
+  print(table(df$Land_Type))
+  cat("=================================================================\n\n")
 
-for (v in all_vars) {
-  sw <- shapiro.test(df[[v]])
-  overall_norm <- rbind(overall_norm, data.frame(Variable = v, W = round(sw$statistic, 4), p_value = round(sw$p.value, 4)))
-}
-print(overall_norm, row.names = FALSE)
-
-# Within-Group Normality Range by Land Type (n = 10 each)
-cat("\n--- 2. WITHIN-GROUP NORMALITY RANGE BY LAND TYPE (n = 10) ---\n")
-group_norm <- data.frame(Variable = character(), Min_p = numeric(), Max_p = numeric(), Range_Fmt = character(), stringsAsFactors = FALSE)
-
-for (v in all_vars) {
-  p_vals <- df %>%
+  # 3. SUMMARY STATISTICS BY LAND USE
+  summary_stats <- df %>%
     group_by(Land_Type) %>%
-    summarise(p = shapiro.test(.data[[v]])$p.value, .groups = "drop") %>%
-    pull(p)
-  
-  min_p <- min(p_vals)
-  max_p <- max(p_vals)
-  
-  group_norm <- rbind(group_norm, data.frame(
-    Variable = v,
-    Min_p = round(min_p, 4),
-    Max_p = round(max_p, 4),
-    Range_Fmt = sprintf("%.4f - %.4f", min_p, max_p)
+    summarise(
+      across(
+        c(pH, Clay, OM, N, P2O5, K, Mr_g, Mr_r, S, k),
+        list(mean = ~mean(.x, na.rm = TRUE), sd = ~sd(.x, na.rm = TRUE)),
+        .names = "{.col}_{.fn}"
+      ),
+      .groups = "drop"
+    )
+  cat("=== SUMMARY STATISTICS ===\n")
+  print(summary_stats, width = Inf)
+
+  # 4. SHAPIRO-WILK NORMALITY TESTS
+  all_vars <- c("pH", "Clay", "OM", "N", "P2O5", "K", "Mr_g", "Mr_r", "S", "k")
+
+  overall_norm <- bind_rows(lapply(all_vars, function(v) {
+    sw <- shapiro.test(df[[v]])
+    tibble(Variable = v, W = round(unname(sw$statistic), 4), p_value = round(sw$p.value, 4))
+  }))
+  cat("\n--- OVERALL DATASET NORMALITY (N = 30) ---\n")
+  print(overall_norm, row.names = FALSE)
+
+  group_norm <- bind_rows(lapply(all_vars, function(v) {
+    p_vals <- df %>%
+      group_by(Land_Type) %>%
+      summarise(p = shapiro.test(.data[[v]])$p.value, .groups = "drop") %>%
+      pull(p)
+    tibble(Variable = v, Range_Fmt = sprintf("%.4f - %.4f", min(p_vals), max(p_vals)))
+  }))
+  cat("\n--- WITHIN-GROUP NORMALITY RANGE (n = 10) ---\n")
+  print(group_norm, row.names = FALSE)
+
+  # 5. ONE-WAY ANOVA & TUKEY HSD
+  run_anova_table <- function(data, vars, digits = 3, p_digits = 4) {
+    for (v in vars) {
+      fit <- aov(reformulate("Land_Type", response = v), data = data)
+      tukey_res <- agricolae::HSD.test(fit, "Land_Type", group = TRUE)
+
+      groups <- tukey_res$groups %>%
+        rownames_to_column("Land_Type") %>%
+        dplyr::select(Land_Type, Letter = groups)
+
+      aov_tab <- summary(fit)[[1]]
+      df1 <- aov_tab$Df[1]
+      df2 <- aov_tab$Df[2]
+      f_val <- aov_tab$`F value`[1]
+      p_val <- aov_tab$`Pr(>F)`[1]
+
+      fmt_str <- paste0("%.", digits, "f \u00b1 %.", digits, "f (%s)")
+      stats <- data %>%
+        group_by(Land_Type) %>%
+        summarise(Mean = mean(.data[[v]], na.rm = TRUE), SD = sd(.data[[v]], na.rm = TRUE), .groups = "drop") %>%
+        left_join(groups, by = "Land_Type") %>%
+        mutate(Formatted = sprintf(fmt_str, Mean, SD, Letter))
+
+      cat(sprintf("\n=== %s | F(%d, %d) = %.3f | p = %s ===\n",
+                  v, df1, df2, f_val, formatC(p_val, format = "f", digits = p_digits)))
+      print(as.data.frame(dplyr::select(stats, Land_Type, Formatted)), row.names = FALSE)
+    }
+  }
+
+  run_anova_table(df, c("pH", "Clay", "OM", "N", "P2O5", "K"), digits = 3, p_digits = 4)
+  run_anova_table(df, c("Mr_g", "Mr_r", "S", "k"), digits = 5, p_digits = 6)
+
+  # 6. PEARSON CORRELATIONS
+  soil_vars <- c("OM", "N", "K", "pH", "P2O5", "Clay")
+  cor_results <- Hmisc::rcorr(as.matrix(df[, c("k", "S", soil_vars)]), type = "pearson")
+
+  pearson_summary <- tibble(
+    Variable = c("OM", "N", "K", "pH", "P2O5", "Clay"),
+    r_k = cor_results$r["k", soil_vars],
+    p_k = cor_results$P["k", soil_vars],
+    r_S = cor_results$r["S", soil_vars],
+    p_S = cor_results$P["S", soil_vars]
+  )
+  cat("\n=== PEARSON CORRELATIONS ===\n")
+  print(as.data.frame(pearson_summary), row.names = FALSE)
+
+  # 7. STEPWISE OLS REGRESSION + VIF + RESIDUAL NORMALITY
+  fit_and_report_ols <- function(data, response, label) {
+    full_mod <- lm(reformulate(c("OM", "N", "P2O5", "K", "pH", "Clay"), response = response), data = data)
+    step_mod <- MASS::stepAIC(full_mod, direction = "both", trace = FALSE)
+    s <- summary(step_mod)
+
+    cat(sprintf("\n=== %s ===\n", label))
+    cat("Retained predictors: ", paste(attr(terms(step_mod), "term.labels"), collapse = ", "), "\n")
+    cat(sprintf("R2 = %.4f | Adj R2 = %.4f | F(%d, %d) = %.2f | p = %.6e\n",
+                s$r.squared, s$adj.r.squared,
+                s$fstatistic[2], s$fstatistic[3], s$fstatistic[1],
+                pf(s$fstatistic[1], s$fstatistic[2], s$fstatistic[3], lower.tail = FALSE)))
+    print(round(s$coefficients, 6))
+    cat("VIF:\n")
+    print(car::vif(step_mod))
+    cat("Shapiro-Wilk residuals:\n")
+    print(shapiro.test(residuals(step_mod)))
+    invisible(step_mod)
+  }
+
+  step_k <- fit_and_report_ols(df, "k", "MODEL 1: k")
+  step_S <- fit_and_report_ols(df, "S", "MODEL 2: S")
+
+  # 8. RDA (OVERALL, AXIS, SEQUENTIAL, AND MARGINAL TESTS)
+  Y_std <- vegan::decostand(df[, c("k", "S")], method = "standardize")
+  X <- df[, c("OM", "N", "K", "pH", "P2O5", "Clay")]
+  rda_model <- vegan::rda(Y_std ~ OM + N + K + pH + P2O5 + Clay, data = X)
+
+  cat(sprintf("\nRDA constrained variance: %.2f%%\n",
+              100 * rda_model$CCA$tot.chi / rda_model$tot.chi))
+
+  set.seed(seed)
+
+  cat("\n--- Overall RDA ---\n")
+  print(anova(rda_model, permutations = n_perm))
+
+  cat("\n--- RDA Axis Tests ---\n")
+  print(anova.cca(rda_model, by = "axis", permutations = n_perm))
+
+  cat("\n--- RDA Sequential Tests (by = 'term') ---\n")
+  print(anova.cca(rda_model, by = "term", permutations = n_perm))
+
+  cat("\n--- RDA Marginal Tests (by = 'margin') ---\n")
+  print(anova.cca(rda_model, by = "margin", permutations = n_perm))
+
+  cat("\n--- SESSION INFO ---\n")
+  print(sessionInfo())
+
+  invisible(list(
+    summary_stats = summary_stats,
+    overall_norm = overall_norm,
+    group_norm = group_norm,
+    pearson_summary = pearson_summary,
+    step_k = step_k,
+    step_S = step_S,
+    rda_model = rda_model
   ))
 }
-print(group_norm[, c("Variable", "Range_Fmt")], row.names = FALSE)
 
-#  OLS Regression Residual Normality
-cat("\n--- 3. OLS REGRESSION RESIDUAL NORMALITY ---\n")
-full_k_model <- lm(k ~ OM + N + P2O5 + K + pH + Clay, data = df)
-full_S_model <- lm(S ~ OM + N + P2O5 + K + pH + Clay, data = df)
-
-sw_k_res <- shapiro.test(residuals(full_k_model))
-sw_S_res <- shapiro.test(residuals(full_S_model))
-
-cat(sprintf("Decomposition Rate (k) Residuals: W = %.4f | p-value = %.4f\n", sw_k_res$statistic, sw_k_res$p.value))
-cat(sprintf("Stabilization Factor (S) Residuals: W = %.4f | p-value = %.4f\n", sw_S_res$statistic, sw_S_res$p.value))
-cat("=================================================================\n\n")
-
-# SECTION 4.1: ANOVA & TUKEY HSD FOR SOIL PROPERTIES
-vars_sec_4_1 <- c("pH", "Clay", "OM", "N", "P2O5", "K") 
-cat("\n=================================================================\n")  
-cat(" EXACT METRICS FOR CHAPTER 4.1 & TABLE 4.1 \n")  
-cat("=================================================================\n\n")
-
-for (v in vars_sec_4_1) { 
-  fit <- aov(as.formula(paste(v, "~ Land_Type")), data = df) 
-  tukey_res <- agricolae::HSD.test(fit, "Land_Type", group = TRUE) 
-  
-  groups <- tukey_res$groups %>%  
-    tibble::rownames_to_column(var = "Land_Type") %>%  
-    dplyr::rename(Letter = groups) 
-  
-  stats <- df %>%  
-    group_by(Land_Type) %>%  
-    summarise( 
-      Mean = mean(.data[[v]], na.rm = TRUE),  
-      SD   = sd(.data[[v]], na.rm = TRUE),  
-      .groups = "drop" 
-    ) %>%  
-    left_join(groups, by = "Land_Type") %>%  
-    mutate(Formatted = sprintf("%.3f ± %.3f (%s)", Mean, SD, Letter)) 
-  
-  aov_summary <- summary(fit)[[1]]  
-  f_val       <- aov_summary$`F value`[1]  
-  p_val       <- aov_summary$`Pr(>F)`[1] 
-  
-  cat(sprintf("=== VARIABLE: %s ===\n", v))  
-  cat(sprintf("ANOVA: F(2, 27) = %.3f | p-value = %.4f\n", f_val, p_val))  
-  print(stats %>% dplyr::select(Land_Type, Formatted))  
-  cat("\n-----------------------------------------------------------------\n")
-} 
-
-# SECTION 4.2: ANOVA & TUKEY HSD FOR TBI PARAMETERS
-vars_sec_4_2 <- c("Mr_g", "Mr_r", "S", "k") 
-cat("\n=================================================================\n")  
-cat(" EXACT METRICS FOR CHAPTER 4.2 & TABLE 4.2 \n")  
-cat("=================================================================\n\n")
-
-for (v in vars_sec_4_2) { 
-  fit <- aov(as.formula(paste(v, "~ Land_Type")), data = df) 
-  tukey_res <- agricolae::HSD.test(fit, "Land_Type", group = TRUE) 
-  
-  groups <- tukey_res$groups %>%  
-    tibble::rownames_to_column(var = "Land_Type") %>%  
-    dplyr::rename(Letter = groups) 
-  
-  stats <- df %>%  
-    group_by(Land_Type) %>%  
-    summarise( 
-      Mean = mean(.data[[v]], na.rm = TRUE),  
-      SD   = sd(.data[[v]], na.rm = TRUE),  
-      SE   = sd(.data[[v]], na.rm = TRUE) / sqrt(n()),  
-      .groups = "drop" 
-    ) %>%  
-    left_join(groups, by = "Land_Type") %>%  
-    mutate( 
-      Formatted_SD = sprintf("%.5f ± %.5f (%s)", Mean, SD, Letter),  
-      Formatted_SE = sprintf("%.5f ± %.5f (%s)", Mean, SE, Letter) 
-    ) 
-  
-  aov_summary <- summary(fit)[[1]]  
-  f_val       <- aov_summary$`F value`[1]  
-  p_val       <- aov_summary$`Pr(>F)`[1] 
-  
-  cat(sprintf("=== VARIABLE: %s ===\n", v))  
-  cat(sprintf("ANOVA: F(2, 27) = %.3f | p-value = %.6f\n", f_val, p_val))  
-  cat("Mean ± SD:\n")  
-  print(stats %>% dplyr::select(Land_Type, Formatted_SD))  
-  cat("\nMean ± SE:\n")  
-  print(stats %>% dplyr::select(Land_Type, Formatted_SE))  
-  cat("\n-----------------------------------------------------------------\n")
-} 
-
-# SECTION 4.3.1: PEARSON CORRELATION ANALYSIS FOR k AND S
-soil_vars <- c("OM", "N", "K", "pH", "P2O5", "Clay") 
-cor_data  <- df[, c("k", "S", soil_vars)] 
-cor_results <- Hmisc::rcorr(as.matrix(cor_data), type = "pearson") 
-
-pearson_summary <- data.frame( 
-  Variable = c("Soil Organic Matter (OM)", "Total Nitrogen (N)",  
-               "Extractable Potassium (K)", "Soil Reaction (pH)",  
-               "Available P2O5", "Clay Content (%)"), 
-  R_Column = soil_vars, 
-  r_k      = cor_results$r["k", soil_vars], 
-  p_k      = cor_results$P["k", soil_vars], 
-  r_S      = cor_results$r["S", soil_vars], 
-  p_S      = cor_results$P["S", soil_vars]
-) 
-
-pearson_summary <- pearson_summary %>%  
-  mutate( 
-    p_k_fmt = case_when( 
-      p_k < 0.0001 ~ "< 0.0001***", 
-      p_k < 0.001  ~ sprintf("%.4f***", p_k), 
-      p_k < 0.01   ~ sprintf("%.4f**", p_k), 
-      p_k < 0.05   ~ sprintf("%.4f*", p_k), 
-      TRUE         ~ sprintf("%.4f (ns)", p_k) 
-    ), 
-    p_S_fmt = case_when( 
-      p_S < 0.0001 ~ "< 0.0001***", 
-      p_S < 0.001  ~ sprintf("%.4f***", p_S), 
-      p_S < 0.01   ~ sprintf("%.4f**", p_S), 
-      p_S < 0.05   ~ sprintf("%.4f*", p_S), 
-      TRUE         ~ sprintf("%.4f (ns)", p_S) 
-    ) 
-  ) 
-
-cat("\n=================================================================\n")  
-cat(" PEARSON CORRELATION MATRIX RESULTS (SECTION 4.3.1) \n")  
-cat("=================================================================\n\n")
-print(pearson_summary[, c("Variable", "r_k", "p_k_fmt", "r_S", "p_S_fmt")], row.names = FALSE) 
-
-# SECTION 4.3.2: OLS MULTIPLE LINEAR REGRESSION MODELS (k & S)
-print_ols_metrics <- function(model, model_name) {
-  sum_mod <- summary(model)
-  f_stat  <- sum_mod$fstatistic[1]
-  df1     <- sum_mod$fstatistic[2]
-  df2     <- sum_mod$fstatistic[3]
-  p_val   <- pf(f_stat, df1, df2, lower.tail = FALSE)
-  
-  cat("=================================================================\n")  
-  cat(sprintf(" %s RESULTS \n", model_name))  
-  cat("=================================================================\n\n")  
-  cat(sprintf("R-squared:         %.4f\n", sum_mod$r.squared))  
-  cat(sprintf("Adjusted R-squared: %.4f\n", sum_mod$adj.r.squared))  
-  cat(sprintf("F-statistic:        %.2f on %d and %d DF\n", f_stat, df1, df2))  
-  cat(sprintf("Model p-value:     %.6e\n\n", p_val))  
-  cat("Coefficients Table:\n")  
-  print(sum_mod$coefficients) 
+if (sys.nframe() == 0L) {
+  run_analysis()
 }
-
-#  Stepwise OLS Regression Model for Initial Decomposition Rate (k)  
-full_k <- lm(k ~ OM + N + P2O5 + K + pH + Clay, data = df) 
-step_k <- MASS::stepAIC(full_k, direction = "both", trace = FALSE) 
-print_ols_metrics(step_k, "MODEL 1: INITIAL DECOMPOSITION RATE (k)")
-
-#  Stepwise OLS Regression Model for Soil Stabilization Factor (S)  
-full_S <- lm(S ~ OM + N + P2O5 + K + pH + Clay, data = df) 
-step_S <- MASS::stepAIC(full_S, direction = "both", trace = FALSE) 
-print_ols_metrics(step_S, "MODEL 2: SOIL STABILIZATION FACTOR (S)")
-
-# SECTION 4.3.3: MULTIVARIATE REDUNDANCY ANALYSIS (RDA) VERIFICATION
-Y <- df[, c("k", "S")]  
-X <- df[, c("OM", "N", "K", "pH", "P2O5", "Clay")] 
-
-# Standardize response variables for RDA  
-Y_std <- decostand(Y, method = "standardize") 
-
-# Fit RDA model  
-rda_model <- rda(Y_std ~ OM + N + K + pH + P2O5 + Clay, data = X) 
-
-# Extract inertia partitioning  
-tot_inertia   <- rda_model$tot.chi  
-con_inertia   <- rda_model$CCA$tot.chi  
-uncon_inertia <- rda_model$CA$tot.chi  
-
-prop_constrained      <- (con_inertia / tot_inertia) * 100 
-rda1_eigenvalue       <- rda_model$CCA$eig[1] 
-rda1_prop_constrained <- (rda1_eigenvalue / con_inertia) * 100 
-rda1_prop_total       <- (rda1_eigenvalue / tot_inertia) * 100 
-
-cat("\n=================================================================\n") 
-cat(" SECTION 4.3.3 RDA INERTIA & VARIANCE BREAKDOWN \n") 
-cat("=================================================================\n\n") 
-cat(sprintf("Total Inertia (Variance): %.6f\n", tot_inertia)) 
-cat(sprintf("Constrained Inertia:     %.6f (%.2f%% of Total)\n", con_inertia, prop_constrained)) 
-cat(sprintf("Unconstrained (Residual):%.6f (%.2f%% of Total)\n\n", uncon_inertia, 100 - prop_constrained)) 
-
-cat("Axis Breakdown:\n") 
-cat(sprintf("RDA1 Eigenvalue (Inertia):    %.8f\n", rda1_eigenvalue)) 
-cat(sprintf("RDA1 %% of Constrained Inertia: %.2f%%\n", rda1_prop_constrained)) 
-cat(sprintf("RDA1 %% of Total Variance:     %.2f%%\n\n", rda1_prop_total)) 
-
-cat("=================================================================\n") 
-cat(" PERMUTATION TEST RESULTS (999 PERMUTATIONS) \n") 
-cat("=================================================================\n\n")
-
-set.seed(123) 
-cat("1. Axis Significance Test:\n") 
-print(anova.cca(rda_model, by = "axis", permutations = 999)) 
-
-cat("\n2. Marginal Predictor Term Significance:\n") 
-print(anova.cca(rda_model, by = "term", permutations = 999))
